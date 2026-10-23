@@ -23,13 +23,21 @@ func NewLLM(cfg LLMConfig) *LLM {
 	}
 }
 
-// Chat sends messages and returns the assistant message (may include tool calls).
+// Chat sends messages with the operator tool catalog and returns the assistant message.
 func (l *LLM) Chat(ctx context.Context, messages []openai.ChatCompletionMessage) (openai.ChatCompletionMessage, error) {
-	resp, err := l.client.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
+	return l.ChatWithTools(ctx, messages, OpenAITools())
+}
+
+// ChatWithTools sends messages. A nil or empty tool list sends no tools.
+func (l *LLM) ChatWithTools(ctx context.Context, messages []openai.ChatCompletionMessage, tools []openai.Tool) (openai.ChatCompletionMessage, error) {
+	req := openai.ChatCompletionRequest{
 		Model:    l.model,
 		Messages: messages,
-		Tools:    OpenAITools(),
-	})
+	}
+	if len(tools) > 0 {
+		req.Tools = tools
+	}
+	resp, err := l.client.CreateChatCompletion(ctx, req)
 	if err != nil {
 		return openai.ChatCompletionMessage{}, fmt.Errorf("chat completion: %w", err)
 	}

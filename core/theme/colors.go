@@ -8,6 +8,9 @@ const Cyan = "#00C8E0"
 // Deep is a darker cyan for secondary chrome.
 const Deep = "#0891B2"
 
+// AIFill is the slight lift behind an assistant answer.
+const AIFill = "#2A2D31"
+
 const (
 	ANSIReset  = "\033[0m"
 	ANSIAccent = "\033[1;38;5;51m"

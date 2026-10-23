@@ -38,12 +38,11 @@ const (
 var sessionModes = []struct {
 	ID    SessionMode
 	Label string
-	Sub   string
 	Hint  string
 }{
-	{ModeNormal, "NORMAL", "Advisory", "Chat and guidance. No operator actions."},
-	{ModePlan, "PLAN", "Propose", "Structured attack-path planning. You approve before anything runs."},
-	{ModeAuto, "AUTO", "Execute*", "Executes approved actions through the operator. High-risk actions still require approval."},
+	{ModeNormal, "NORMAL", "Tools run in this chat. High-risk operator tools still need approval."},
+	{ModePlan, "PLAN", "Planning only. Nothing runs."},
+	{ModeAuto, "AUTO", "Autonomous operator loop. High-risk actions still need approval."},
 }
 
 // Options configures an AI TUI session.
@@ -97,6 +96,8 @@ type model struct {
 	runCtx          context.Context
 	cancel          context.CancelFunc
 	pending         *pendingApproval
+	thinkFrame      int
+	ticking         bool
 }
 
 type chatDoneMsg struct {
@@ -105,10 +106,14 @@ type chatDoneMsg struct {
 }
 
 type agentEventMsg struct {
-	line string
-	done bool
-	err  error
+	line    string
+	reply   string
+	history []openai.ChatCompletionMessage
+	done    bool
+	err     error
 }
+
+type thinkTickMsg struct{}
 
 type approvalNeededMsg struct {
 	id, risk, desc string
@@ -172,11 +177,11 @@ func newModel(opts Options) model {
 		modelPickerIdx: pickerIndexForProvider(opts.LLMCfg.Provider),
 		runCtx:         runCtx,
 		cancel:         cancel,
-		messages: []openai.ChatCompletionMessage{{
-			Role:    openai.ChatMessageRoleSystem,
-			Content: llm.ArkSystemPrompt,
-		}},
 	}
+	m.messages = []openai.ChatCompletionMessage{{
+		Role:    openai.ChatMessageRoleSystem,
+		Content: m.chatSystemPrompt(),
+	}}
 	m.syncViewport()
 	return m
 }
@@ -299,6 +304,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViewport()
 		return m, textinput.Blink
 
+	case thinkTickMsg:
+		if !m.busy {
+			m.ticking = false
+			return m, nil
+		}
+		m.thinkFrame++
+		m.syncViewport()
+		return m, thinkCmd()
+
 	case serveDoneMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -334,10 +348,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Unblock any in-flight OnApproval wait so the agent goroutine cannot leak.
 		m = m.forceResolvePending(agent.ApprovalDeny, "agent ended")
 		m.busy = false
+		if msg.err == nil || !errors.Is(msg.err, context.Canceled) {
+			if len(msg.history) > 0 {
+				m.messages = append(m.messages, msg.history...)
+			}
+			if reply := strings.TrimSpace(msg.reply); reply != "" {
+				m.appendAI(reply)
+			}
+		}
 		if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 			m.appendError("Agent: " + msg.err.Error())
-			m.syncViewport()
 		}
+		m.syncViewport()
 		return m, textinput.Blink
 	}
 
@@ -380,7 +402,7 @@ func (m model) cycleMode() (tea.Model, tea.Cmd) {
 	m.modeIdx = (m.modeIdx + 1) % len(sessionModes)
 	m.resetChatSystem()
 	mode := sessionModes[m.modeIdx]
-	m.appendSystem(fmt.Sprintf("%s  %s\n%s", mode.Label, mode.Sub, mode.Hint))
+	m.appendSystem(mode.Label + "\n" + mode.Hint)
 	if mode.ID == ModeAuto && m.opts.AgentCfg == nil {
 		m.appendSystem("Auto needs a running operator. Start with: /serve")
 	}
@@ -388,14 +410,20 @@ func (m model) cycleMode() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *model) resetChatSystem() {
-	sys := llm.ArkSystemPrompt
-	if m.currentMode() == ModePlan {
-		sys = agent.PlanSystemPrompt()
+func (m model) chatSystemPrompt() string {
+	switch m.currentMode() {
+	case ModePlan:
+		return agent.PlanSystemPrompt()
+	case ModeNormal:
+		return llm.ArkToolChatPrompt
 	}
+	return llm.ArkSystemPrompt
+}
+
+func (m *model) resetChatSystem() {
 	m.messages = []openai.ChatCompletionMessage{{
 		Role:    openai.ChatMessageRoleSystem,
-		Content: sys,
+		Content: m.chatSystemPrompt(),
 	}}
 }
 
@@ -435,44 +463,53 @@ func (m model) handleSubmit(text string) (tea.Model, tea.Cmd) {
 			m.syncViewport()
 			return m, nil
 		}
-		m.busy = true
+		var think tea.Cmd
+		m, think = m.beginWait()
 		m.appendSystem("Starting autonomous agent (Auto)… high-risk steps pause for [a]/[d] here.")
 		m.syncViewport()
 		ch := make(chan tea.Msg, 64)
 		m.agentCh = ch
 		go runAgent(m.runCtx, m.opts.AgentCfg, text, ch)
-		return m, listenAgent(m.runCtx, ch)
+		return m, tea.Batch(think, listenAgent(m.runCtx, ch))
 
-	case ModePlan:
-		// Ensure plan system prompt is active for this turn.
+	case ModePlan, ModeNormal:
 		if len(m.messages) == 0 || m.messages[0].Role != openai.ChatMessageRoleSystem {
 			m.resetChatSystem()
-		} else if m.messages[0].Content != agent.PlanSystemPrompt() {
-			m.messages[0].Content = agent.PlanSystemPrompt()
+		} else {
+			m.messages[0].Content = m.chatSystemPrompt()
 		}
 		m.messages = append(m.messages, openai.ChatCompletionMessage{
 			Role:    openai.ChatMessageRoleUser,
 			Content: text,
 		})
-		m.busy = true
-		client := llm.NewClient(m.opts.LLMCfg)
 		msgs := append([]openai.ChatCompletionMessage(nil), m.messages...)
-		return m, chatCmd(m.runCtx, client, msgs)
-
-	default: // ModeNormal
-		if len(m.messages) == 0 || m.messages[0].Role != openai.ChatMessageRoleSystem {
-			m.resetChatSystem()
-		} else if m.messages[0].Content != llm.ArkSystemPrompt {
-			m.messages[0].Content = llm.ArkSystemPrompt
+		var think tea.Cmd
+		m, think = m.beginWait()
+		m.syncViewport()
+		if m.currentMode() == ModeNormal {
+			ch := make(chan tea.Msg, 64)
+			m.agentCh = ch
+			go runChatTools(m.runCtx, m.opts.LLMCfg, m.opts.AgentCfg, msgs, ch)
+			return m, tea.Batch(think, listenAgent(m.runCtx, ch))
 		}
-		m.messages = append(m.messages, openai.ChatCompletionMessage{
-			Role:    openai.ChatMessageRoleUser,
-			Content: text,
-		})
-		m.busy = true
 		client := llm.NewClient(m.opts.LLMCfg)
-		msgs := append([]openai.ChatCompletionMessage(nil), m.messages...)
-		return m, chatCmd(m.runCtx, client, msgs)
+		return m, tea.Batch(think, chatCmd(m.runCtx, client, msgs))
+	}
+	return m, nil
+}
+
+func approvalCallback(ctx context.Context, ch chan<- tea.Msg) func(string, string, string) (agent.ApprovalAction, string) {
+	return func(id, risk, desc string) (agent.ApprovalAction, string) {
+		reply := make(chan approvalReply, 1)
+		sendAgentMsg(ctx, ch, approvalNeededMsg{
+			id: id, risk: risk, desc: desc, reply: reply,
+		})
+		select {
+		case r := <-reply:
+			return r.action, r.reason
+		case <-ctx.Done():
+			return agent.ApprovalDeny, "cancelled"
+		}
 	}
 }
 
@@ -487,14 +524,15 @@ func (m model) handleServe() (tea.Model, tea.Cmd) {
 		m.syncViewport()
 		return m, nil
 	}
-	m.busy = true
+	var think tea.Cmd
+	m, think = m.beginWait()
 	m.appendSystem("Starting operator…")
 	m.syncViewport()
 	start := m.opts.OnServe
-	return m, func() tea.Msg {
+	return m, tea.Batch(think, func() tea.Msg {
 		ac, n, err := start()
 		return serveDoneMsg{agent: ac, sessions: n, err: err}
-	}
+	})
 }
 
 func (m model) handleModeCommand(arg string) (tea.Model, tea.Cmd) {
@@ -519,7 +557,7 @@ func (m model) handleModeCommand(arg string) (tea.Model, tea.Cmd) {
 	m.modeIdx = idx
 	m.resetChatSystem()
 	mode := sessionModes[m.modeIdx]
-	m.appendSystem(fmt.Sprintf("%s  %s\n%s", mode.Label, mode.Sub, mode.Hint))
+	m.appendSystem(mode.Label + "\n" + mode.Hint)
 	if mode.ID == ModeAuto && m.opts.AgentCfg == nil {
 		m.appendSystem("Auto needs a running operator. Start with: /serve")
 	}
@@ -545,7 +583,7 @@ func emptyState(connected bool) string {
 
 Ask ARK to enumerate, plan the next move, or review a technique.
 
-Modes:  NORMAL advisory · PLAN propose · AUTO execute*`)
+Modes:  NORMAL chat · PLAN propose · AUTO execute*`)
 	}
 	return strings.TrimSpace(`◇ No active operation
 
@@ -571,7 +609,11 @@ func (m model) View() string {
 		return "Loading...\n"
 	}
 
-	header := headerStyle.Render("◈  ARK C2") + theme.Dim.Render("  //  AI")
+	mark := "◈"
+	if m.busy && m.pending == nil {
+		mark = thinkGlyph(m.thinkFrame)
+	}
+	header := headerStyle.Render(mark+"  ARK C2") + theme.Dim.Render("  //  AI")
 	var statusLine string
 	if m.opts.AgentCfg != nil {
 		statusLine = headerStyle.Render(fmt.Sprintf("● OPERATOR ONLINE · %d SESSIONS", m.opts.Sessions))
@@ -711,20 +753,15 @@ func (m model) renderInputBox() string {
 	boxW := max(20, m.width-2)
 
 	var modeBar strings.Builder
-	var subBar strings.Builder
 	for i, mode := range sessionModes {
 		label := " " + mode.Label + " "
-		sub := " " + mode.Sub + " "
 		if i == m.modeIdx {
 			modeBar.WriteString(modeActive.Render(label))
-			subBar.WriteString(modeActive.Render(sub))
 		} else {
 			modeBar.WriteString(modeInactive.Render(label))
-			subBar.WriteString(modeInactive.Render(sub))
 		}
 		if i < len(sessionModes)-1 {
 			modeBar.WriteString(subheadStyle.Render(" │ "))
-			subBar.WriteString(subheadStyle.Render(" │ "))
 		}
 	}
 
@@ -738,10 +775,7 @@ func (m model) renderInputBox() string {
 		inputLine = subheadStyle.Render("› (waiting…)")
 	}
 
-	parts := []string{modeBar.String(), subBar.String()}
-	if m.currentMode() == ModeAuto {
-		parts = append(parts, subheadStyle.Render("Executes approved actions through the operator. High-risk actions still require approval."))
-	}
+	parts := []string{modeBar.String()}
 	parts = append(parts,
 		separatorStyle.Render(strings.Repeat("─", boxW-4)),
 		inputLine,
@@ -757,15 +791,15 @@ func (m model) renderFooter() string {
 	}
 	hint := footerStyle.Render("↑↓ scroll  ·  Tab provider  ·  ⇧Tab mode  ·  Esc back  ·  ? help")
 	status := ""
-	if m.busy {
-		status = footerStyle.Render("  ⣿ working...")
+	if m.busy && m.pending == nil {
+		status = footerStyle.Render("  " + thinkMark(m.thinkFrame))
 	}
 	return hint + status
 }
 
 func (m *model) layout() {
 	headerH := 3
-	inputH := 8
+	inputH := 7
 	if m.modelPickerOpen {
 		inputH += len(pickerModels) + 3
 	}
@@ -811,15 +845,32 @@ func (m *model) renderTranscript() string {
 	if !hasConversation(m.entries) {
 		return subheadStyle.Render(emptyState(m.opts.AgentCfg != nil))
 	}
-	w := max(20, m.viewport.Width-4)
+	pane := m.viewport.Width
+	if pane < 20 {
+		pane = 20
+	}
+	w := max(20, pane-4)
 	var blocks []string
 	for i, e := range m.entries {
-		blocks = append(blocks, renderEntry(e, w))
+		blocks = append(blocks, renderEntry(e, entryWidth(e.kind, pane, w)))
 		if i < len(m.entries)-1 {
 			blocks = append(blocks, "")
 		}
 	}
+	if m.busy && m.pending == nil {
+		if len(blocks) > 0 {
+			blocks = append(blocks, "")
+		}
+		blocks = append(blocks, renderEntry(entry{kind: entryAI, body: thinkMark(m.thinkFrame)}, pane))
+	}
 	return strings.Join(blocks, "\n")
+}
+
+func entryWidth(kind entryKind, pane, text int) int {
+	if kind == entryAI {
+		return pane
+	}
+	return text
 }
 
 func renderEntry(e entry, width int) string {
@@ -843,11 +894,53 @@ func renderEntry(e entry, width int) string {
 		content = errBody
 	}
 
+	if e.kind == entryAI {
+		return renderAIEntry(e, width)
+	}
+
 	title := label.Render(labelFor(e.kind))
 	line := separatorStyle.Render(strings.Repeat("─", max(4, width-lipgloss.Width(title)-1)))
 	header := title + " " + line
 	body := content.Width(width).Render(e.body)
 	return header + "\n" + body
+}
+
+// renderAIEntry paints the assistant turn on a full-width bar, the same kind of
+// slight lift Grok uses for a message strip.
+func renderAIEntry(e entry, width int) string {
+	if width < 8 {
+		width = 8
+	}
+	bg := lipgloss.Color(theme.AIFill)
+	pad := lipgloss.NewStyle().Background(bg)
+	label := aiLabel.Background(bg)
+	content := bodyStyle.Background(bg)
+	rule := separatorStyle.Background(bg)
+
+	inner := width - 2
+	if inner < 4 {
+		inner = 4
+	}
+	title := label.Render(labelFor(entryAI))
+	ruleLen := inner - lipgloss.Width(title) - 1
+	if ruleLen < 1 {
+		ruleLen = 1
+	}
+	header := padLine(pad, title+pad.Render(" ")+rule.Render(strings.Repeat("─", ruleLen)), width)
+	body := content.Width(inner).Render(e.body)
+	lines := []string{header}
+	for _, line := range strings.Split(body, "\n") {
+		lines = append(lines, padLine(pad, line, width))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func padLine(pad lipgloss.Style, content string, width int) string {
+	line := pad.Render(" ") + content
+	if gap := width - lipgloss.Width(line); gap > 0 {
+		line += pad.Render(strings.Repeat(" ", gap))
+	}
+	return line
 }
 
 func labelFor(k entryKind) string {
@@ -872,6 +965,38 @@ func max(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func (m model) beginWait() (model, tea.Cmd) {
+	m.busy = true
+	if m.ticking {
+		return m, nil
+	}
+	m.ticking = true
+	return m, thinkCmd()
+}
+
+func thinkCmd() tea.Cmd {
+	return tea.Tick(160*time.Millisecond, func(time.Time) tea.Msg {
+		return thinkTickMsg{}
+	})
+}
+
+// thinkGlyph pulses the ARK mark in place so the header does not shift.
+func thinkGlyph(frame int) string {
+	if frame%2 == 0 {
+		return "◈"
+	}
+	return "◇"
+}
+
+// thinkMark walks the ARK mark across a three-cell track.
+func thinkMark(frame int) string {
+	pos := []int{0, 1, 2, 1}
+	p := pos[frame%len(pos)]
+	cells := []rune{'·', '·', '·'}
+	cells[p] = '◈'
+	return string(cells)
 }
 
 func chatCmd(ctx context.Context, client *llm.Client, messages []openai.ChatCompletionMessage) tea.Cmd {
@@ -914,19 +1039,8 @@ func runAgent(ctx context.Context, cfg *agent.Config, objective string, ch chan<
 	}
 
 	err := agent.Run(ctx, cfg, agent.RunOptions{
-		Objective: objective,
-		OnApproval: func(id, risk, desc string) (agent.ApprovalAction, string) {
-			reply := make(chan approvalReply, 1)
-			sendAgentMsg(ctx, ch, approvalNeededMsg{
-				id: id, risk: risk, desc: desc, reply: reply,
-			})
-			select {
-			case r := <-reply:
-				return r.action, r.reason
-			case <-ctx.Done():
-				return agent.ApprovalDeny, "cancelled"
-			}
-		},
+		Objective:  objective,
+		OnApproval: approvalCallback(ctx, ch),
 		OnStep: func(step agent.StepOutput) {
 			sendAgentMsg(ctx, ch, agentEventMsg{line: formatStep(step)})
 		},
