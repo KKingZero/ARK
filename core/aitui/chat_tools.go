@@ -17,6 +17,9 @@ import (
 
 const chatToolRounds = 6
 
+// chatBashTimeout caps a Normal-mode bash call on this host.
+const chatBashTimeout = 2 * time.Minute
+
 type textCall struct {
 	Name string
 	Args map[string]string
@@ -25,33 +28,28 @@ type textCall struct {
 // runChatTools runs one Normal-mode turn. bash runs on this host.
 // Operator catalog tools run when the operator is connected.
 // High-risk operator tools still go through the approval gate.
-func runChatTools(ctx context.Context, llmCfg llm.Config, agentCfg *agent.Config, messages []openai.ChatCompletionMessage, ch chan<- tea.Msg) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+func runChatTools(parent context.Context, llmCfg llm.Config, agentCfg *agent.Config, seat *operatorSeat, messages []openai.ChatCompletionMessage, ch chan<- tea.Msg) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 
 	var client *agent.Client
 	var execer *agent.Executor
 	sid := ""
-	if agentCfg != nil {
-		c, err := agent.Connect(agentCfg)
+	if agentCfg != nil && seat != nil {
+		c, err := seat.clientFor(parent, agentCfg)
 		if err != nil {
 			sendAgentMsg(ctx, ch, agentEventMsg{line: "operator: " + err.Error()})
-		} else {
-			defer c.Close()
-			if err := c.StartSubscribe(ctx); err != nil {
-				sendAgentMsg(ctx, ch, agentEventMsg{line: "operator: " + err.Error()})
-			} else {
-				client = c
-				if resp, err := client.ListSessions(ctx, &pb.ListSessionsRequest{}); err == nil && len(resp.Sessions) == 1 {
-					sid = resp.Sessions[0].SessionId
-				}
-				execer = &agent.Executor{
-					Client:     client,
-					OnApproval: approvalCallback(ctx, ch),
-					OnLog: func(msg string) {
-						sendAgentMsg(ctx, ch, agentEventMsg{line: msg})
-					},
-				}
+		} else if c != nil {
+			client = c
+			if resp, err := client.ListSessions(ctx, &pb.ListSessionsRequest{}); err == nil {
+				sid = agent.SoleAliveSession(resp.Sessions)
+			}
+			execer = &agent.Executor{
+				Client:     client,
+				OnApproval: approvalCallback(ctx, ch),
+				OnLog: func(msg string) {
+					sendAgentMsg(ctx, ch, agentEventMsg{line: msg})
+				},
 			}
 		}
 	}
@@ -286,7 +284,7 @@ func runLocalBash(ctx context.Context, command string) (string, error) {
 	if command == "" {
 		return "", fmt.Errorf("empty command")
 	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	cctx, cancel := context.WithTimeout(ctx, chatBashTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "bash", "-c", command)
 	out, err := cmd.CombinedOutput()

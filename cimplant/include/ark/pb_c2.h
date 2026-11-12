@@ -7,7 +7,8 @@
 #include "ark/socks.h"
 #include "ark/types.h"
 
-#define ARK_MAX_FILE_SIZE (50u << 20)
+/* Fits in the 1 MiB beacon body after protobuf and AES-GCM framing. */
+#define ARK_MAX_FILE_SIZE ((1u << 20) - (64u << 10))
 #define ARK_MAX_PORTS     1024
 
 /* Protocol decoder caps (DoS / OOM guard) */

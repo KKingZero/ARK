@@ -98,6 +98,7 @@ type model struct {
 	pending         *pendingApproval
 	thinkFrame      int
 	ticking         bool
+	seat            *operatorSeat
 }
 
 type chatDoneMsg struct {
@@ -177,6 +178,7 @@ func newModel(opts Options) model {
 		modelPickerIdx: pickerIndexForProvider(opts.LLMCfg.Provider),
 		runCtx:         runCtx,
 		cancel:         cancel,
+		seat:           &operatorSeat{},
 	}
 	m.messages = []openai.ChatCompletionMessage{{
 		Role:    openai.ChatMessageRoleSystem,
@@ -489,7 +491,7 @@ func (m model) handleSubmit(text string) (tea.Model, tea.Cmd) {
 		if m.currentMode() == ModeNormal {
 			ch := make(chan tea.Msg, 64)
 			m.agentCh = ch
-			go runChatTools(m.runCtx, m.opts.LLMCfg, m.opts.AgentCfg, msgs, ch)
+			go runChatTools(m.runCtx, m.opts.LLMCfg, m.opts.AgentCfg, m.seat, msgs, ch)
 			return m, tea.Batch(think, listenAgent(m.runCtx, ch))
 		}
 		client := llm.NewClient(m.opts.LLMCfg)
@@ -598,6 +600,9 @@ Start the operator: /serve`)
 func (m model) quit(mode QuitMode) (tea.Model, tea.Cmd) {
 	m = m.forceResolvePending(agent.ApprovalDeny, "session quit")
 	m.quitMode = mode
+	if m.seat != nil {
+		m.seat.close()
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}

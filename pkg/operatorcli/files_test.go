@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+func TestUploadCapIsGRPCDefault(t *testing.T) {
+	if maxOpTransferBytes != 4<<20 {
+		t.Fatalf("upload cap %d, default gRPC message cap is 4MB", maxOpTransferBytes)
+	}
+}
+
 func TestReadUploadFileRejectsOverCap(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/big"

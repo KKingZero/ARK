@@ -84,6 +84,25 @@ func TestRequestHostApprovalIgnoresClientRisk(t *testing.T) {
 	<-done
 }
 
+func TestApprovalEventNamesItsRow(t *testing.T) {
+	var ev *pb.Event
+	g := NewGate(func(e *pb.Event) { ev = e })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_, _ = g.RequestApproval(ctx, "sess-1", pb.TaskType_TASK_SHELL, "TASK_SHELL on session sess-1: whoami", "requester-a")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	pending := g.ListPending()
+	if len(pending) != 1 {
+		t.Fatalf("pending=%d", len(pending))
+	}
+	if ev == nil || ev.TaskId != pending[0].Id || ev.SessionId != "sess-1" {
+		t.Fatalf("event %#v", ev)
+	}
+	_ = g.Deny(pending[0].Id, "approver-b", "test")
+}
+
 func TestRequestApprovalApprove(t *testing.T) {
 	g := NewGate(nil)
 	done := make(chan bool, 1)

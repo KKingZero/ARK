@@ -162,9 +162,12 @@ func (e *Executor) watchApproval(ctx context.Context, sessionID string, done <-c
 				if ev.SessionId != "" && ev.SessionId != sessionID {
 					continue
 				}
-				target := e.findPendingForSession(ctx, sessionID)
+				if ev.TaskId == "" {
+					continue
+				}
+				target := e.findPending(ctx, sessionID, ev.TaskId)
 				if target == nil {
-					// Event can race ahead of the pending map; keep waiting for a match.
+					// Event can race ahead of the pending map; keep waiting for this id.
 					continue
 				}
 				e.handleApproval(ctx, target)
@@ -174,8 +177,9 @@ func (e *Executor) watchApproval(ctx context.Context, sessionID string, done <-c
 	}()
 }
 
-// findPendingForSession retries briefly so ListPending can catch up with the event.
-func (e *Executor) findPendingForSession(ctx context.Context, sessionID string) *pb.ApprovalRequest {
+// findPending retries briefly so ListPending can catch up with the event.
+// It returns only the approval named by approvalID. Another row on the same session is left alone.
+func (e *Executor) findPending(ctx context.Context, sessionID, approvalID string) *pb.ApprovalRequest {
 	listClient := e.Client.Approver()
 	for attempt := 0; attempt < 10; attempt++ {
 		if attempt > 0 {
@@ -189,12 +193,26 @@ func (e *Executor) findPendingForSession(ctx context.Context, sessionID string) 
 		if err != nil || pending == nil || len(pending.Approvals) == 0 {
 			continue
 		}
-		for _, a := range pending.Approvals {
-			if a.SessionId == sessionID {
-				return a
-			}
+		if target := pickPending(pending.Approvals, sessionID, approvalID); target != nil {
+			return target
 		}
-		// Never fall back to another session's pending request.
+	}
+	return nil
+}
+
+// pickPending returns the row with approvalID on sessionID. An empty id matches nothing.
+func pickPending(approvals []*pb.ApprovalRequest, sessionID, approvalID string) *pb.ApprovalRequest {
+	if approvalID == "" {
+		return nil
+	}
+	for _, a := range approvals {
+		if a == nil || a.Id != approvalID {
+			continue
+		}
+		if sessionID != "" && a.SessionId != sessionID {
+			continue
+		}
+		return a
 	}
 	return nil
 }

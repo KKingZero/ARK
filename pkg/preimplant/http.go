@@ -29,7 +29,8 @@ const httpUsage = `ark http — operator-host HTTP (no implant)
 
 Anonymous by default. NTLM only when --user is set (pass or pass-file required).
 --no-ntlm with --user sends no Authorization header.
---header and --cookie may be repeated. --cookie-jar is name=value lines, mode 600.
+--header and --cookie may be repeated. --cookie-jar is host-scoped, mode 600.
+A cookie saved for one host is not sent to another.
 Response status and headers are printed like curl -i. With --out, headers go to
 stderr and the body goes to the file.
 Redirects drop Authorization. Cookies ride the jar across redirects.
@@ -99,7 +100,7 @@ func httpFetch(args []string, method string) (httpResult, error) {
 	if err != nil {
 		return httpResult{}, err
 	}
-	jarCookies, err := loadCookieJar(first(f, "cookie-jar"))
+	jarCookies, err := loadCookieJar(first(f, "cookie-jar"), u.Host)
 	if err != nil {
 		return httpResult{}, err
 	}
@@ -277,15 +278,33 @@ func parseCookiePairs(raw string) (map[string]string, error) {
 	return out, nil
 }
 
-func loadCookieJar(path string) (map[string]string, error) {
+func loadCookieJar(path, host string) (map[string]string, error) {
+	all, err := readCookieJar(path)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]string{}
+	for name, value := range all[host] {
+		out[name] = value
+	}
+	// Untagged name=value lines apply to this request, then get stored under its host on save.
+	for name, value := range all[""] {
+		if _, ok := out[name]; !ok {
+			out[name] = value
+		}
+	}
+	return out, nil
+}
+
+func readCookieJar(path string) (map[string]map[string]string, error) {
+	all := map[string]map[string]string{}
 	if path == "" {
-		return out, nil
+		return all, nil
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return out, nil
+			return all, nil
 		}
 		return nil, err
 	}
@@ -294,20 +313,39 @@ func loadCookieJar(path string) (map[string]string, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		bound := ""
+		if host, rest, ok := strings.Cut(line, "\t"); ok {
+			bound = host
+			line = rest
+		}
 		name, value, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(name) == "" {
+		name = strings.TrimSpace(name)
+		if !ok || name == "" {
 			return nil, fmt.Errorf("http: bad cookie jar line %q", line)
 		}
-		out[strings.TrimSpace(name)] = strings.TrimSpace(value)
+		if all[bound] == nil {
+			all[bound] = map[string]string{}
+		}
+		all[bound][name] = strings.TrimSpace(value)
 	}
-	return out, nil
+	return all, nil
 }
 
-func saveCookieJar(path string, cookies map[string]string) error {
+func saveCookieJar(path string, current map[string]map[string]string) error {
+	all, err := readCookieJar(path)
+	if err != nil {
+		return err
+	}
+	delete(all, "")
+	for host, cookies := range current {
+		all[host] = cookies
+	}
 	var b strings.Builder
 	b.WriteString("# ark http cookie jar\n")
-	for _, name := range slices.Sorted(maps.Keys(cookies)) {
-		fmt.Fprintf(&b, "%s=%s\n", name, cookies[name])
+	for _, host := range slices.Sorted(maps.Keys(all)) {
+		for _, name := range slices.Sorted(maps.Keys(all[host])) {
+			fmt.Fprintf(&b, "%s\t%s=%s\n", host, name, all[host][name])
+		}
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
@@ -321,17 +359,22 @@ func cookiesFor(m map[string]string) []*http.Cookie {
 	return out
 }
 
-func jarSnapshot(jar http.CookieJar, urls ...*url.URL) map[string]string {
-	out := map[string]string{}
+func jarSnapshot(jar http.CookieJar, urls ...*url.URL) map[string]map[string]string {
+	out := map[string]map[string]string{}
 	if jar == nil {
 		return out
 	}
 	for _, u := range urls {
-		if u == nil {
+		if u == nil || u.Host == "" {
 			continue
 		}
+		names := out[u.Host]
+		if names == nil {
+			names = map[string]string{}
+			out[u.Host] = names
+		}
 		for _, c := range jar.Cookies(u) {
-			out[c.Name] = c.Value
+			names[c.Name] = c.Value
 		}
 	}
 	return out

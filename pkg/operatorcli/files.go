@@ -9,8 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// maxOpTransferBytes matches the default gRPC message cap. The implant
-// allows a larger read (ARK_MAX_FILE_SIZE); this client refuses before the RPC.
+// maxOpTransferBytes matches the default gRPC message cap. The client refuses before the RPC.
 const maxOpTransferBytes = 4 << 20
 
 func readUploadFile(local, remote string) (*pb.FileUploadTask, error) {

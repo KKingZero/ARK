@@ -10,7 +10,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const maxFileSize = 50 << 20 // 50 MB
+// maxFileSize fits in the 1 MiB beacon body after protobuf and AES-GCM framing.
+const maxFileSize = (1 << 20) - (64 << 10)
 
 func executeFileDownload(_ context.Context, data []byte) ([]byte, error) {
 	task := &pb.FileDownloadTask{}

@@ -123,6 +123,7 @@ func (g *Gate) requestApproval(ctx context.Context, sessionID string, taskType p
 			Type:      pb.EventType_EVENT_APPROVAL_REQUIRED,
 			Timestamp: time.Now().Unix(),
 			SessionId: sessionID,
+			TaskId:    id,
 			Message:   fmt.Sprintf("[%s] %s requires approval: %s", req.RiskLevel, taskType, description),
 		})
 	}

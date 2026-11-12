@@ -13,6 +13,7 @@ import (
 	"github.com/KKingZero/ARK/server/builder"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // resolveProjectRoot finds the ARK repo root (directory containing go.mod).
@@ -133,6 +134,53 @@ func (s *GRPCService) KillSession(ctx context.Context, req *pb.KillSessionReques
 
 // --- Tasks ---
 
+// approvalText is what the approver reads. It names the task type, the session,
+// and a one-line subject (the shell command or the remote path). File bytes stay out.
+func approvalText(taskType pb.TaskType, sessionID string, data []byte) string {
+	base := fmt.Sprintf("%s on session %s", taskType.String(), sessionID)
+	if subject := approvalSubject(taskType, data); subject != "" {
+		return base + ": " + subject
+	}
+	return base
+}
+
+func approvalSubject(taskType pb.TaskType, data []byte) string {
+	switch taskType {
+	case pb.TaskType_TASK_SHELL:
+		task := &pb.ShellTask{}
+		if proto.Unmarshal(data, task) != nil {
+			return ""
+		}
+		line := task.Command
+		if len(task.Args) > 0 {
+			line = strings.TrimSpace(line + " " + strings.Join(task.Args, " "))
+		}
+		return oneLine(line, 200)
+	case pb.TaskType_TASK_FILE_UPLOAD:
+		task := &pb.FileUploadTask{}
+		if proto.Unmarshal(data, task) != nil {
+			return ""
+		}
+		return fmt.Sprintf("upload %s (%d bytes)", oneLine(task.RemotePath, 200), len(task.Data))
+	case pb.TaskType_TASK_FILE_DOWNLOAD:
+		task := &pb.FileDownloadTask{}
+		if proto.Unmarshal(data, task) != nil {
+			return ""
+		}
+		return "download " + oneLine(task.RemotePath, 200)
+	default:
+		return ""
+	}
+}
+
+func oneLine(s string, n int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	if n > 0 && len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
 func (s *GRPCService) checkTaskApproval(ctx context.Context, sessionID string, taskType pb.TaskType, data []byte) error {
 	need := approval.CheckTaskApproval(s.ts.Approval, taskType, data)
 	if !need.Needed {
@@ -153,7 +201,7 @@ func (s *GRPCService) checkTaskApproval(ctx context.Context, sessionID string, t
 		}
 		return nil
 	}
-	desc := fmt.Sprintf("%s on session %s", taskType.String(), sessionID)
+	desc := approvalText(taskType, sessionID, data)
 	approved, err := s.ts.Approval.RequestApproval(ctx, sessionID, taskType, desc, requester)
 	if err != nil {
 		return err

@@ -180,6 +180,58 @@ func TestHTTPPostFormAndCookieJar(t *testing.T) {
 	}
 }
 
+func TestCookieJarStaysOnItsHost(t *testing.T) {
+	var aHits int
+	var aCookie string
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aHits++
+		if c, err := r.Cookie("secret"); err == nil {
+			aCookie = c.Value
+		}
+		if aHits == 1 {
+			http.SetCookie(w, &http.Cookie{Name: "secret", Value: "from-a", Path: "/"})
+		}
+		io.WriteString(w, "a")
+	}))
+	defer a.Close()
+	var leaked string
+	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie("secret"); err == nil {
+			leaked = c.Value
+		}
+		io.WriteString(w, "b")
+	}))
+	defer b.Close()
+
+	jar := t.TempDir() + "/cj"
+	if _, err := httpFetch([]string{"--url", a.URL + "/", "--cookie-jar", jar}, http.MethodGet); err != nil {
+		t.Fatal(err)
+	}
+	if aCookie != "" {
+		t.Fatalf("first request already had cookie %q", aCookie)
+	}
+	saved, err := os.ReadFile(jar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), "\tsecret=from-a") {
+		t.Fatalf("jar %q", saved)
+	}
+	if _, err := httpFetch([]string{"--url", b.URL + "/", "--cookie-jar", jar}, http.MethodGet); err != nil {
+		t.Fatal(err)
+	}
+	if leaked != "" {
+		t.Fatalf("host B received host A cookie %q", leaked)
+	}
+	aCookie = ""
+	if _, err := httpFetch([]string{"--url", a.URL + "/back", "--cookie-jar", jar}, http.MethodGet); err != nil {
+		t.Fatal(err)
+	}
+	if aCookie != "from-a" {
+		t.Fatalf("same host lost cookie %q", aCookie)
+	}
+}
+
 func TestHTTPContentTypeFlag(t *testing.T) {
 	var got string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

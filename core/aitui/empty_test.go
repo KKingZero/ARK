@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KKingZero/ARK/core/theme"
 	"github.com/KKingZero/ARK/pkg/agent"
@@ -157,6 +158,65 @@ func TestLocalBashRuns(t *testing.T) {
 	}
 	if out != "ark-tool-ok" {
 		t.Fatal(out)
+	}
+}
+
+func TestShellNameRunsOnThisHost(t *testing.T) {
+	out, err := execChatTool(context.Background(), nil, nil, "shell", `{"command":"echo ark-host-shell"}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "ark-host-shell" {
+		t.Fatalf("shell ran somewhere else: %q", out)
+	}
+	if !strings.Contains(llm.ArkToolChatPrompt, "bash runs a shell command on this host") {
+		t.Fatal(llm.ArkToolChatPrompt)
+	}
+	if !strings.Contains(sessionModes[0].Hint, "Tools run") {
+		t.Fatal(sessionModes[0].Hint)
+	}
+}
+
+func TestRunShellStaysOnTheImplant(t *testing.T) {
+	_, err := execChatTool(context.Background(), nil, nil, "run_shell", `{"command":"echo ark-host-shell"}`, "")
+	if err == nil || !strings.Contains(err.Error(), "operator") {
+		t.Fatalf("run_shell executed locally: %v", err)
+	}
+}
+
+func TestChatBashTimeoutIsTwoMinutes(t *testing.T) {
+	if chatBashTimeout != 2*time.Minute {
+		t.Fatalf("timeout %s", chatBashTimeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := runLocalBash(ctx, "sleep 30")
+	if err == nil {
+		t.Fatal("expected the parent context to stop bash")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("bash ran %s", time.Since(start))
+	}
+}
+
+func TestPlanModeDoesNotRunTools(t *testing.T) {
+	m := model{modeIdx: 1}
+	if m.currentMode() != ModePlan {
+		t.Fatalf("mode %v", m.currentMode())
+	}
+	prompt := m.chatSystemPrompt()
+	if prompt != agent.PlanSystemPrompt() {
+		t.Fatal("plan mode left the plan prompt")
+	}
+	if strings.Contains(prompt, "Those calls run") {
+		t.Fatal(prompt)
+	}
+	if !strings.Contains(prompt, "You cannot execute tools") {
+		t.Fatal(prompt)
+	}
+	if !strings.Contains(sessionModes[1].Hint, "Nothing runs") {
+		t.Fatal(sessionModes[1].Hint)
 	}
 }
 

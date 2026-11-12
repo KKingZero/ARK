@@ -9,10 +9,10 @@ import (
 
 // RunOptions configures an agent engagement.
 type RunOptions struct {
-	Objective  string
-	SessionID  string
-	MaxSteps   int
-	JSONMode   bool
+	Objective string
+	SessionID string
+	MaxSteps  int
+	JSONMode  bool
 	// OnApproval: return ApprovalGrant/Deny for in-TUI dual-control, or
 	// ApprovalExternal to wait for another process.
 	OnApproval func(id, risk, desc string) (ApprovalAction, string)
@@ -38,8 +38,8 @@ func Run(ctx context.Context, cfg *Config, opts RunOptions) error {
 	sid := opts.SessionID
 	if sid == "" {
 		resp, err := client.ListSessions(ctx, &pb.ListSessionsRequest{})
-		if err == nil && len(resp.Sessions) == 1 {
-			sid = resp.Sessions[0].SessionId
+		if err == nil {
+			sid = SoleAliveSession(resp.Sessions)
 		}
 	}
 

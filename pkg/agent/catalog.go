@@ -10,7 +10,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const maxUploadSize = 10 << 20 // 10 MB
+// maxUploadSize matches the default gRPC message cap (4MB) and operatorcli maxOpTransferBytes.
+const maxUploadSize = 4 << 20
 
 // RiskNone means no ExecuteTask / no approval.
 const RiskNone = "none"
