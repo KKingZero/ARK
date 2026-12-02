@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,7 +21,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.22'
+        go-version: '1.25.0'
 
     - name: Install protoc plugins
       run: go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
@@ -28,6 +34,14 @@ jobs:
 
     - name: Unit tests
       run: go test ./pkg/suggestions/... ./pkg/agent/... ./pkg/dnstransport/... ./server/approval/... ./server/listeners/... -v -count=1
+
+    - name: Semgrep ARK rules
+      run: |
+        python3 -m pip install --disable-pip-version-check 'semgrep==1.177.0'
+        export PATH="${HOME}/.local/bin:${PATH}"
+        semgrep --metrics=off --config security/semgrep --severity ERROR --error \
+          --exclude '*_test.go' --exclude pkg/pb --exclude server/e2e --exclude security/semgrep \
+          --exclude build --exclude docs --exclude graphify-out
 
     - name: C implant host tests
       run: |

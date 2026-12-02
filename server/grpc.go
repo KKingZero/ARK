@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
@@ -134,51 +136,223 @@ func (s *GRPCService) KillSession(ctx context.Context, req *pb.KillSessionReques
 
 // --- Tasks ---
 
+const (
+	// Approval text must show the whole command or target. A truncated subject
+	// lets a later suffix run without the approver having seen it.
+	maxApprovalCommand = 2048
+	maxApprovalField   = 512
+)
+
 // approvalText is what the approver reads. It names the task type, the session,
-// and a one-line subject (the shell command or the remote path). File bytes stay out.
-func approvalText(taskType pb.TaskType, sessionID string, data []byte) string {
+// a one-line subject, and a hash of the exact bytes that will be queued.
+// Passwords, hashes, tickets, and file bytes stay out of the subject.
+func approvalText(taskType pb.TaskType, sessionID string, data []byte) (string, error) {
 	base := fmt.Sprintf("%s on session %s", taskType.String(), sessionID)
-	if subject := approvalSubject(taskType, data); subject != "" {
-		return base + ": " + subject
+	subject, err := approvalSubject(taskType, data)
+	if err != nil {
+		return "", err
 	}
-	return base
+	tag := payloadTag(data)
+	if subject == "" {
+		return base + " " + tag, nil
+	}
+	return base + ": " + subject + " " + tag, nil
 }
 
-func approvalSubject(taskType pb.TaskType, data []byte) string {
+func payloadTag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256=" + hex.EncodeToString(sum[:8])
+}
+
+func flattenApproval(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+}
+
+func mustFit(label, s string, max int) (string, error) {
+	s = flattenApproval(s)
+	if len(s) > max {
+		return "", fmt.Errorf("%s is %d bytes; approval text keeps at most %d so the whole value is visible", label, len(s), max)
+	}
+	return s, nil
+}
+
+func approvalSubject(taskType pb.TaskType, data []byte) (string, error) {
 	switch taskType {
 	case pb.TaskType_TASK_SHELL:
 		task := &pb.ShellTask{}
 		if proto.Unmarshal(data, task) != nil {
-			return ""
+			return "", nil
 		}
 		line := task.Command
 		if len(task.Args) > 0 {
 			line = strings.TrimSpace(line + " " + strings.Join(task.Args, " "))
 		}
-		return oneLine(line, 200)
+		return mustFit("shell command", line, maxApprovalCommand)
 	case pb.TaskType_TASK_FILE_UPLOAD:
 		task := &pb.FileUploadTask{}
 		if proto.Unmarshal(data, task) != nil {
-			return ""
+			return "", nil
 		}
-		return fmt.Sprintf("upload %s (%d bytes)", oneLine(task.RemotePath, 200), len(task.Data))
+		path, err := mustFit("upload path", task.RemotePath, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("upload %s (%d bytes)", path, len(task.Data)), nil
 	case pb.TaskType_TASK_FILE_DOWNLOAD:
 		task := &pb.FileDownloadTask{}
 		if proto.Unmarshal(data, task) != nil {
-			return ""
+			return "", nil
 		}
-		return "download " + oneLine(task.RemotePath, 200)
+		path, err := mustFit("download path", task.RemotePath, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		return "download " + path, nil
+	case pb.TaskType_TASK_LATERAL_MOVE:
+		cfg := &pb.LateralMoveConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		method, err := mustFit("lateral method", cfg.Method, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		target, err := mustFit("lateral target", cfg.Target, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		cmd, err := mustFit("lateral command", cfg.Command, maxApprovalCommand)
+		if err != nil {
+			return "", err
+		}
+		return joinLabeled([][2]string{{"method", method}, {"target", target}, {"cmd", cmd}}), nil
+	case pb.TaskType_TASK_LDAP_ENUM:
+		cfg := &pb.LDAPEnumConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		dc, err := mustFit("ldap dc", cfg.TargetDc, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		query, err := mustFit("ldap query", cfg.QueryType, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		filter, err := mustFit("ldap filter", cfg.CustomFilter, maxApprovalCommand)
+		if err != nil {
+			return "", err
+		}
+		return joinLabeled([][2]string{{"dc", dc}, {"query", query}, {"filter", filter}}), nil
+	case pb.TaskType_TASK_KERBEROAST:
+		cfg := &pb.KerberoastConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		dc, err := mustFit("kerberoast dc", cfg.TargetDc, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		domain, err := mustFit("kerberoast domain", cfg.Domain, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		spns, err := mustFit("kerberoast spns", strings.Join(cfg.TargetSpns, ","), maxApprovalCommand)
+		if err != nil {
+			return "", err
+		}
+		return joinLabeled([][2]string{{"dc", dc}, {"domain", domain}, {"spns", spns}}), nil
+	case pb.TaskType_TASK_ASREPROAST:
+		cfg := &pb.ASREPRoastConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		dc, err := mustFit("asrep dc", cfg.TargetDc, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		domain, err := mustFit("asrep domain", cfg.Domain, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		users, err := mustFit("asrep users", strings.Join(cfg.TargetUsers, ","), maxApprovalCommand)
+		if err != nil {
+			return "", err
+		}
+		return joinLabeled([][2]string{{"dc", dc}, {"domain", domain}, {"users", users}}), nil
+	case pb.TaskType_TASK_CREDS_DUMP:
+		cfg := &pb.CredDumpConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		method, err := mustFit("creds method", cfg.Method, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		if method == "" {
+			return fmt.Sprintf("pid=%d", cfg.TargetPid), nil
+		}
+		return fmt.Sprintf("method=%s pid=%d", method, cfg.TargetPid), nil
+	case pb.TaskType_TASK_PERSIST:
+		cfg := &pb.PersistConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		method, err := mustFit("persist method", cfg.Method, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		name, err := mustFit("persist name", cfg.Name, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		path, err := mustFit("persist path", cfg.PayloadPath, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		return joinLabeled([][2]string{{"method", method}, {"name", name}, {"path", path}}), nil
+	case pb.TaskType_TASK_PRIVESC:
+		cfg := &pb.PrivescConfig{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		method, err := mustFit("privesc method", cfg.Method, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		cmd, err := mustFit("privesc command", cfg.Command, maxApprovalCommand)
+		if err != nil {
+			return "", err
+		}
+		s := fmt.Sprintf("method=%s pid=%d", method, cfg.TargetPid)
+		if cmd != "" {
+			s += " cmd=" + cmd
+		}
+		return s, nil
+	case pb.TaskType_TASK_INJECT:
+		cfg := &pb.InjectTask{}
+		if proto.Unmarshal(data, cfg) != nil {
+			return "", nil
+		}
+		method, err := mustFit("inject method", cfg.Method, maxApprovalField)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("method=%s pid=%d shellcode_bytes=%d", method, cfg.TargetPid, len(cfg.Shellcode)), nil
 	default:
-		return ""
+		return "", nil
 	}
 }
 
-func oneLine(s string, n int) string {
-	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-	if n > 0 && len(s) > n {
-		return s[:n] + "…"
+func joinLabeled(pairs [][2]string) string {
+	var out []string
+	for _, p := range pairs {
+		if p[1] == "" {
+			continue
+		}
+		out = append(out, p[0]+"="+p[1])
 	}
-	return s
+	return strings.Join(out, " ")
 }
 
 func (s *GRPCService) checkTaskApproval(ctx context.Context, sessionID string, taskType pb.TaskType, data []byte) error {
@@ -191,7 +365,7 @@ func (s *GRPCService) checkTaskApproval(ctx context.Context, sessionID string, t
 		return status.Errorf(codes.PermissionDenied, "operator identity required for high-risk tasks")
 	}
 	if need.ModuleName != "" {
-		desc := fmt.Sprintf("module %s on session %s", need.ModuleName, sessionID)
+		desc := fmt.Sprintf("module %s on session %s %s", need.ModuleName, sessionID, payloadTag(data))
 		approved, err := s.ts.Approval.RequestModuleApproval(ctx, sessionID, need.ModuleName, desc, requester)
 		if err != nil {
 			return err
@@ -201,7 +375,10 @@ func (s *GRPCService) checkTaskApproval(ctx context.Context, sessionID string, t
 		}
 		return nil
 	}
-	desc := approvalText(taskType, sessionID, data)
+	desc, err := approvalText(taskType, sessionID, data)
+	if err != nil {
+		return status.Errorf(codes.InvalidArgument, "%v", err)
+	}
 	approved, err := s.ts.Approval.RequestApproval(ctx, sessionID, taskType, desc, requester)
 	if err != nil {
 		return err

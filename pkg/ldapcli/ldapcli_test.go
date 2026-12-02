@@ -85,6 +85,16 @@ func TestFilterFor(t *testing.T) {
 	if err != nil || f2 == "" {
 		t.Fatal(err)
 	}
+	if !strings.Contains(f2, "DC=a,DC=b") {
+		t.Fatalf("domain admins filter: %s", f2)
+	}
+	injected, err := FilterFor("domain_admins", "DC=a)(objectClass=*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(injected, ")(objectClass=*") {
+		t.Fatalf("filter metacharacters were not escaped: %s", injected)
+	}
 	if _, err := FilterFor("nope", ""); err == nil {
 		t.Fatal("want error")
 	}

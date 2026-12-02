@@ -367,6 +367,12 @@ func jailSecretPath(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Resolve symlinks before the prefix check. Abs alone accepts a link
+	// inside the jail whose target sits outside it.
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
 	cwd, _ := os.Getwd()
 	allow := []string{arkhome.Dir()}
 	if cwd != "" {
@@ -377,12 +383,15 @@ func jailSecretPath(p string) (string, error) {
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(r, abs)
+		if rr, err := filepath.EvalSymlinks(r); err == nil {
+			r = rr
+		}
+		rel, err := filepath.Rel(r, resolved)
 		if err != nil {
 			continue
 		}
 		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
-			return abs, nil
+			return resolved, nil
 		}
 	}
 	return "", fmt.Errorf("secret path %s not under ~/.ark or cwd", p)

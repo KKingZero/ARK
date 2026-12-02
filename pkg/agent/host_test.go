@@ -47,6 +47,23 @@ func TestJailSecretPathRejectsDotDot(t *testing.T) {
 	}
 }
 
+func TestJailSecretPathRejectsSymlinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	if err := os.WriteFile(secret, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "pw.txt")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jailSecretPath(link); err == nil {
+		t.Fatal("symlink escaped the secret jail")
+	}
+}
+
 func TestJailSecretPathArkHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARK_HOME", home)

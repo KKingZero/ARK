@@ -1,0 +1,16 @@
+rules:
+  - id: ark-insecure-skip-verify-literal
+    languages: [go]
+    severity: ERROR
+    message: >-
+      InsecureSkipVerify is hard-coded true. TLS opt-in belongs on a
+      configuration field, and production listeners must verify.
+    metadata:
+      cwe: "CWE-295"
+      category: security
+    paths:
+      exclude:
+        - "*_test.go"
+        - "server/e2e"
+    patterns:
+      - pattern: "InsecureSkipVerify: true"

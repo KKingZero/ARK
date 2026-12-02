@@ -1,0 +1,22 @@
+rules:
+  - id: ark-math-rand
+    languages: [go]
+    severity: ERROR
+    message: >-
+      math/rand is predictable. Security-sensitive IDs, keys, and tokens
+      use crypto/rand.
+    metadata:
+      cwe: "CWE-338"
+      category: security
+    paths:
+      exclude:
+        - "*_test.go"
+    pattern-either:
+      - pattern: |
+          import "math/rand"
+      - pattern: |
+          import (
+            ...
+            "math/rand"
+            ...
+          )

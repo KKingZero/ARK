@@ -1,0 +1,18 @@
+rules:
+  - id: ark-ldap-filter-unescaped
+    languages: [go]
+    severity: ERROR
+    message: >-
+      An LDAP filter is built from a value that is not passed through
+      ldap.EscapeFilter.
+    metadata:
+      cwe: "CWE-90"
+      category: security
+    pattern-either:
+      - patterns:
+          - pattern: fmt.Sprintf("(sAMAccountName=%s)", $X)
+          - pattern-not: fmt.Sprintf("(sAMAccountName=%s)", ldap.EscapeFilter($ANY))
+      - patterns:
+          - pattern: |
+              "(&(objectCategory=person)(objectClass=user)(memberOf=CN=Domain Admins,CN=Users," + $DN + "))"
+          - pattern-not-regex: ldap\.EscapeFilter

@@ -1,0 +1,21 @@
+rules:
+  - id: ark-sql-sprintf
+    languages: [go]
+    severity: ERROR
+    message: A SQL query is built with fmt.Sprintf. Use database/sql placeholders.
+    metadata:
+      cwe: "CWE-89"
+      category: security
+    mode: taint
+    pattern-sources:
+      - pattern: fmt.Sprintf(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.Query($Q, ...)
+              - pattern: $DB.QueryContext($CTX, $Q, ...)
+              - pattern: $DB.Exec($Q, ...)
+              - pattern: $DB.ExecContext($CTX, $Q, ...)
+              - pattern: $DB.QueryRow($Q, ...)
+              - pattern: $DB.QueryRowContext($CTX, $Q, ...)
+          - focus-metavariable: $Q

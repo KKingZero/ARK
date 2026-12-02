@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/go-ldap/ldap/v3"
 )
 
 // QueryFilters are the same named types as implant ldap-enum (host-side).
@@ -71,7 +73,7 @@ func CanonicalQuery(queryType string) string {
 func FilterFor(queryType, baseDN string) (string, error) {
 	queryType = CanonicalQuery(queryType)
 	if queryType == "domain_admins" {
-		return "(&(objectCategory=person)(objectClass=user)(memberOf=CN=Domain Admins,CN=Users," + baseDN + "))", nil
+		return "(&(objectCategory=person)(objectClass=user)(memberOf=CN=Domain Admins,CN=Users," + ldap.EscapeFilter(baseDN) + "))", nil
 	}
 	if queryType == "maq" || queryType == "dangling" || queryType == "acl" {
 		return "", fmt.Errorf("query type %q is host-only (ark ldap enum --type %s); not implant ldap_enum", queryType, queryType)

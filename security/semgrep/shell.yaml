@@ -1,0 +1,42 @@
+rules:
+  - id: ark-shell-string
+    languages: [go]
+    severity: WARNING
+    message: >-
+      A function argument reaches bash/sh/cmd -c. On the operator host this
+      runs without the task approval gate. Implant shells are excluded.
+    metadata:
+      cwe: "CWE-78"
+      category: security
+      likelihood: MEDIUM
+      impact: HIGH
+      confidence: MEDIUM
+    paths:
+      exclude:
+        - "*_test.go"
+        - "server/e2e"
+        - "pkg/pb"
+        - "implant"
+        - "cimplant"
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - focus-metavariable: $CMD
+          - pattern-inside: |
+              func $FN(..., $CMD string, ...) {
+                ...
+              }
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: exec.Command("bash", "-c", $SINK)
+              - pattern: exec.CommandContext($CTX, "bash", "-c", $SINK)
+              - pattern: exec.Command("sh", "-c", $SINK)
+              - pattern: exec.CommandContext($CTX, "sh", "-c", $SINK)
+              - pattern: exec.Command("cmd", "/C", $SINK)
+              - pattern: exec.CommandContext($CTX, "cmd", "/C", $SINK)
+              - pattern: exec.Command("cmd.exe", "/C", $SINK)
+              - pattern: exec.CommandContext($CTX, "cmd.exe", "/C", $SINK)
+          - focus-metavariable: $SINK
+    pattern-sanitizers:
+      - pattern: allowShell($X)

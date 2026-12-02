@@ -1,0 +1,20 @@
+rules:
+  - id: ark-open-redirect
+    languages: [go]
+    severity: ERROR
+    message: An HTTP redirect target is a function argument.
+    metadata:
+      cwe: "CWE-601"
+      category: security
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - focus-metavariable: $URL
+          - pattern-inside: |
+              func $FN(..., $URL string, ...) {
+                ...
+              }
+    pattern-sinks:
+      - patterns:
+          - pattern: http.Redirect($W, $R, $DEST, $CODE)
+          - focus-metavariable: $DEST

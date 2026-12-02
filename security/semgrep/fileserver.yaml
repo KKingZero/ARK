@@ -1,0 +1,11 @@
+rules:
+  - id: ark-unauthenticated-fileserver
+    languages: [go]
+    severity: WARNING
+    message: >-
+      http.FileServer publishes a directory with no handler-level
+      authentication. Confirm the listen address is intentional.
+    metadata:
+      cwe: "CWE-306"
+      category: security
+    pattern: http.FileServer(http.Dir($DIR))
